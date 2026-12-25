@@ -1,0 +1,136 @@
+import random
+
+# --- THONG SO CAU HINH HE THONG ---
+NUM_NODES = 200       # So luong thiet bi (node)
+SIM_TIME = 3600       # Thoi gian mo phong (giay)
+CHANNELS = 3          # So kenh 125kHz[cite: 11]
+SF_RANGE = list(range(7, 13))  # He so trai pho tu 7 den 12[cite: 11]
+DUTY_CYCLE = 0.01     # Duty cycle 1%[cite: 11]
+MAX_QUEUE = 4         # Hang doi luu toi da 4 goi tin[cite: 12]
+TTL = 60              # Thoi gian song cua goi tin trong hang doi (giay)[cite: 12]
+
+# Cac che do hoat dong (Operation Classes)[cite: 10, 11, 17]
+CLASS_A_UNCONF = 0    # Class A, unconfirmed (Khong can ACK)
+CLASS_A_CONF = 1      # Class A, confirmed (Can ACK, cho Receive Delay)
+CLASS_C_CONF = 2      # Class C, confirmed (Can ACK, luon lang nghe)
+
+# Thoi gian ToA uoc tinh cho Uplink (23 bytes) va Downlink/ACK (9 bytes) theo SF (giay)
+# Day la cac gia tri xap xi de don gian hoa mo phong theo cong thuc[cite: 8]
+TOA_UP = {7: 0.05, 8: 0.09, 9: 0.18, 10: 0.33, 11: 0.75, 12: 1.4}
+TOA_ACK = {7: 0.03, 8: 0.05, 9: 0.09, 10: 0.17, 11: 0.35, 12: 0.65}
+RECEIVE_DELAY1 = 1.0  # Thoi gian offset cua cua so RX1 (giay)[cite: 10, 11]
+
+class Node:
+    def __init__(self, node_id, op_class):
+        self.node_id = node_id
+        self.op_class = op_class
+        self.queue = []  # Luu tru thoi diem sinh goi de tinh TTL[cite: 12]
+        self.startT = 0  # Thoi diem duoc phep gui tiep theo[cite: 13, 14]
+
+class Packet:
+    def __init__(self, node_id, start_time, toa, channel, sf):
+        self.node_id = node_id
+        self.start_time = start_time
+        self.end_time = start_time + toa
+        self.toa = toa
+        self.channel = channel
+        self.sf = sf
+        self.collided = False
+
+def generate_packets(nodes, current_time, traffic_load_per_node):
+    # Cap nhat Queue sau moi thoi diem t[cite: 14]
+    for node in nodes:
+        # Loai bo cac goi tin da qua TTL (60 giay)[cite: 12]
+        node.queue = [pkt_time for pkt_time in node.queue if current_time - pkt_time <= TTL]
+        
+        # Sinh goi tin moi dua tren tai luu luong
+        if random.random() < traffic_load_per_node:
+            if len(node.queue) < MAX_QUEUE:
+                node.queue.append(current_time)
+
+def check_collisions(transmitted_packets):
+    # Kiem tra va cham: cung kenh, cung SF, chong lan thoi gian ToA[cite: 13]
+    for i in range(len(transmitted_packets)):
+        p1 = transmitted_packets[i]
+        for j in range(i + 1, len(transmitted_packets)):
+            p2 = transmitted_packets[j]
+            if p1.channel == p2.channel and p1.sf == p2.sf:
+                if not (p1.end_time <= p2.start_time or p1.start_time >= p2.end_time):
+                    p1.collided = True
+                    p2.collided = True
+
+def run_simulation(op_class, traffic_load):
+    nodes = [Node(i, op_class) for i in range(NUM_NODES)]
+    transmitted_packets = []
+    
+    # Duyet theo thoi gian t[cite: 14]
+    for t in range(SIM_TIME):
+        generate_packets(nodes, t, traffic_load)
+        
+        # Sap xep thu tu phuc vu: uu tien node co (startT - t) nho nhat[cite: 14]
+        active_nodes = [n for n in nodes if len(n.queue) > 0 and n.startT <= t]
+        active_nodes.sort(key=lambda n: n.startT - t)
+        
+        for node in active_nodes:
+            channel = random.randint(1, CHANNELS)
+            sf = random.choice(SF_RANGE)
+            toa_up = TOA_UP[sf]
+            
+            # Tao goi tin va dua vao mang[cite: 14]
+            pkt = Packet(node.node_id, t, toa_up, channel, sf)
+            transmitted_packets.append(pkt)
+            
+            # Xoa goi khoi queue ngay sau khi gui[cite: 14]
+            node.queue.pop(0)
+            
+            # Tinh toan thoi gian ban (busy time) phu thuoc vao Class
+            if node.op_class == CLASS_A_UNCONF:
+                busy_time = toa_up # Chi truyen Uplink[cite: 13]
+            elif node.op_class == CLASS_A_CONF:
+                toa_ack = TOA_ACK[sf]
+                busy_time = toa_up + RECEIVE_DELAY1 + toa_ack # Co delay doi ACK[cite: 11]
+            elif node.op_class == CLASS_C_CONF:
+                toa_ack = TOA_ACK[sf]
+                busy_time = toa_up + toa_ack # Lang nghe lien tuc nen nhan ACK ngay sau ToA[cite: 11]
+            else:
+                busy_time = toa_up
+                
+            # Tinh thoi gian nghi Toff dua tren Duty Cycle (chi ap dung voi phan phat ToA)[cite: 12]
+            toff = toa_up * ((1 - DUTY_CYCLE) / DUTY_CYCLE)
+            
+            # Cap nhat thoi gian duoc phep gui tiep theo[cite: 14]
+            node.startT = t + busy_time + toff
+
+    # Kiem tra va cham toan mang o buoc hau kiem[cite: 14]
+    check_collisions(transmitted_packets)
+    
+    total_sent = len(transmitted_packets)
+    total_collided = sum(1 for p in transmitted_packets if p.collided)
+    successful_packets = total_sent - total_collided
+    
+    collision_rate = total_collided / total_sent if total_sent > 0 else 0
+    pdr = successful_packets / total_sent if total_sent > 0 else 0
+    
+    return total_sent, collision_rate, pdr
+
+# --- Chay kiem thu so sanh hieu nang giua cac che do ---
+load = 0.05
+print(f"--- KET QUA MO PHONG VOI TAI LUU LUONG / NODE = {load} ---")
+
+print("\n1. Che do Class A (Unconfirmed):")
+sent, coll, pdr = run_simulation(CLASS_A_UNCONF, load)
+print(f"   Tong goi da gui: {sent}")
+print(f"   Ty le va cham (Collision Rate): {coll:.2%}")
+print(f"   Ty le gui thanh cong (PDR): {pdr:.2%}")
+
+print("\n2. Che do Class A (Confirmed):")
+sent, coll, pdr = run_simulation(CLASS_A_CONF, load)
+print(f"   Tong goi da gui: {sent}")
+print(f"   Ty le va cham (Collision Rate): {coll:.2%}")
+print(f"   Ty le gui thanh cong (PDR): {pdr:.2%}")
+
+print("\n3. Che do Class C (Confirmed):")
+sent, coll, pdr = run_simulation(CLASS_C_CONF, load)
+print(f"   Tong goi da gui: {sent}")
+print(f"   Ty le va cham (Collision Rate): {coll:.2%}")
+print(f"   Ty le gui thanh cong (PDR): {pdr:.2%}")
